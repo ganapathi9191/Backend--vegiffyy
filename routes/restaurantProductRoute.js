@@ -12,6 +12,7 @@ router.get("/restaurant-products/:restaurantId", controller.getRecommendedByRest
 
 router.put("/restaurant-product/:productId", multiUpload, controller.updateRestaurantProduct );
 router.delete("/restaurant-product/:productId", controller.deleteRestaurantProduct);
+
 // Delete recommended item
 router.delete("/restaurant-products/:productId/recommended/:recommendedId",controller.deleteRecommendedByProductId);
 
