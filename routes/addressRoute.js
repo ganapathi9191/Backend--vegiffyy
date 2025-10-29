@@ -28,6 +28,7 @@ router.delete('/wishlist/:userId/:productId', controller.removeFromWishlist);
 router.post('/createorder', controller.createOrder);
 router.get('/orders', controller.getAllOrders);
 router.get('/userorders/:userId', controller.getOrdersByUserId);
+router.get('/userpreviousorders/:userId', controller.getPreviousOrdersByUserId);
 router.get("/acceptedorders/:userId", controller.getAcceptedOrdersByUserId);
 router.put('/orders/:orderId', controller.updateOrderByUserId);
 router.delete('/orders/user/:userId/:orderId', controller.deleteOrderByUserId);

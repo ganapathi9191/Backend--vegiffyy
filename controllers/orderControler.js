@@ -5,7 +5,7 @@ const User = require("../models/userModel");
 const Cart = require("../models/cartModel");
 const Restaurant = require("../models/restaurantModel");
 const cloudinary = require('../config/cloudinary');
-const {DeliveryBoy} = require("../models/deliveryBoyModel");
+const { DeliveryBoy } = require("../models/deliveryBoyModel");
 const mongoose = require("mongoose");
 const fs = require("fs");
 
@@ -50,7 +50,7 @@ async function uploadFilesToCloudinary(files) {
 }
 
 exports.createProduct = async (req, res) => {
-   try {
+  try {
     const {
       description,
       contentname,
@@ -360,7 +360,7 @@ exports.updateProductById = async (req, res) => {
 };
 // ✅ DELETE product
 exports.deleteProductById = async (req, res) => {
-   try {
+  try {
     const { productId } = req.params;
     if (!mongoose.Types.ObjectId.isValid(productId)) {
       return res.status(400).json({ success: false, message: "Invalid productId" });
@@ -452,202 +452,217 @@ exports.removeFromWishlist = async (req, res) => {
 
 // Create Order
 exports.createOrder = async (req, res) => {
-   try {
-        const { userId, paymentMethod, addressId } = req.body;
+  try {
+    const { userId, paymentMethod, addressId } = req.body;
 
-        // Basic validations
-        if (!mongoose.Types.ObjectId.isValid(userId)) 
-            return res.status(400).json({ success: false, message: "Valid userId is required." });
-        if (!mongoose.Types.ObjectId.isValid(addressId)) 
-            return res.status(400).json({ success: false, message: "Valid addressId is required." });
-        if (!["COD", "Online"].includes(paymentMethod)) 
-            return res.status(400).json({ success: false, message: "Invalid payment method." });
+    // Basic validations
+    if (!mongoose.Types.ObjectId.isValid(userId))
+      return res.status(400).json({ success: false, message: "Valid userId is required." });
+    if (!mongoose.Types.ObjectId.isValid(addressId))
+      return res.status(400).json({ success: false, message: "Valid addressId is required." });
+    if (!["COD", "Online"].includes(paymentMethod))
+      return res.status(400).json({ success: false, message: "Invalid payment method." });
 
-        // Get cart by userId (instead of cartId)
-        const cart = await Cart.findOne({ userId })
-            .populate('products.restaurantProductId');
+    // Get cart by userId (instead of cartId)
+    const cart = await Cart.findOne({ userId })
+      .populate('products.restaurantProductId');
 
-        if (!cart) {
-            return res.status(404).json({ 
-                success: false, 
-                message: "Cart not found for this user." 
-            });
-        }
-
-        // Check if cart has products
-        if (!cart.products || cart.products.length === 0) {
-            return res.status(400).json({ 
-                success: false, 
-                message: "Cart is empty. Add products to create order." 
-            });
-        }
-
-        // Get user with specific address
-        const user = await User.findOne(
-            { 
-                _id: userId,
-                "address._id": addressId 
-            },
-            {
-                name: 1, 
-                email: 1,
-                location: 1,
-                address: { 
-                    $elemMatch: { _id: addressId } 
-                }
-            }
-        );
-
-        if (!user) {
-            return res.status(404).json({ 
-                success: false, 
-                message: "User or address not found." 
-            });
-        }
-
-        const selectedAddress = user.address[0];
-        if (!selectedAddress || !user.location || !user.location.coordinates) {
-            return res.status(400).json({ 
-                success: false, 
-                message: "User location or selected address not found." 
-            });
-        }
-
-        // Get restaurantId from cart
-        const restaurantId = cart.restaurantId;
-        if (!restaurantId) {
-            return res.status(400).json({ 
-                success: false, 
-                message: "Restaurant not found in cart." 
-            });
-        }
-
-        // Get restaurant details
-        const restaurant = await Restaurant.findById(restaurantId, "locationName restaurantName location");
-        if (!restaurant) {
-            return res.status(404).json({ 
-                success: false, 
-                message: "Restaurant not found." 
-            });
-        }
-
-        // Calculate distance using user's location coordinates
-        const [userLon, userLat] = user.location.coordinates;
-        const [restLon, restLat] = restaurant.location.coordinates;
-        const distanceKm = parseFloat(calculateDistanceKm(userLat, userLon, restLat, restLon).toFixed(3));
-
-        // Process products from cart
-        const cleanProducts = [];
-        let subTotal = 0;
-        let totalItems = 0;
-
-        for (const prod of cart.products) {
-            const restaurantProduct = prod.restaurantProductId;
-            const recommendedItem = restaurantProduct?.recommended?.id(prod.recommendedId);
-            
-            if (!recommendedItem) continue;
-
-            let unitPrice = recommendedItem.price || 0;
-            const addOnClean = {};
-
-            // Handle addons and variations
-            if (recommendedItem.addons && prod.addOn) {
-                // Half variation
-                if (recommendedItem.addons.variation?.type.includes("Half") && prod.addOn.variation === "Half") {
-                    addOnClean.variation = "Half";
-                    unitPrice = recommendedItem.calculatedPrice?.half || 
-                               Math.round(unitPrice * (recommendedItem.vendorHalfPercentage / 100));
-                }
-                
-                // Plates
-                if (recommendedItem.addons.plates && prod.addOn.plateitems > 0) {
-                    addOnClean.plateitems = prod.addOn.plateitems;
-                    const plateCost = prod.addOn.plateitems * (recommendedItem.vendor_Platecost || 0);
-                    unitPrice += plateCost;
-                }
-            }
-
-            const productTotal = unitPrice * prod.quantity;
-            subTotal += productTotal;
-            totalItems += prod.quantity;
-
-            cleanProducts.push({
-                restaurantProductId: prod.restaurantProductId._id,
-                recommendedId: prod.recommendedId,
-                quantity: prod.quantity,
-                name: recommendedItem.name,
-                basePrice: unitPrice,
-                image: recommendedItem.image || "",
-                ...(Object.keys(addOnClean).length > 0 ? { addOn: addOnClean } : {})
-            });
-        }
-
-        // Calculate delivery charge
-      let deliveryCharge = 0; // Delivery is free for now
-
-
-        // Apply coupon from cart
-        const couponDiscount = cart.couponDiscount || 0;
-        const appliedCoupon = cart.appliedCoupon || null;
-        const totalPayable = subTotal + deliveryCharge - couponDiscount;
-
-        // Auto-set payment status based on payment method
-        const paymentStatus = paymentMethod === "COD" ? "Pending" : "Paid";
-
-        // Create order data
-        const orderData = {
-            userId,
-            cartId: cart._id, // Use cart's _id
-            restaurantId,
-            restaurantLocation: restaurant.locationName || "",
-            deliveryAddress: selectedAddress, // Full address object
-            paymentMethod,
-            paymentStatus,
-            orderStatus: "Pending",
-            totalItems,
-            subTotal,
-            deliveryCharge,
-            couponDiscount,
-            appliedCoupon,
-            totalPayable,
-            products: cleanProducts,
-            distanceKm
-        };
-
-        // Create order
-        const order = await Order.create(orderData);
-        const populatedOrder = await Order.findById(order._id)
-            .populate("restaurantId", "restaurantName locationName")
-            .populate("userId", "name email");
-
-        // Optional: Clear cart after successful order creation
-        // await Cart.findOneAndUpdate(
-        //     { userId }, 
-        //     { 
-        //         products: [], 
-        //         subTotal: 0, 
-        //         deliveryCharge: 0, 
-        //         couponDiscount: 0, 
-        //         finalAmount: 0, 
-        //         totalItems: 0,
-        //         appliedCoupon: null 
-        //     }
-        // );
-
-        return res.status(201).json({
-            success: true,
-            message: paymentStatus === "Paid" ? "Payment successful and order created" : "Order created successfully",
-            data: populatedOrder
-        });
-
-    } catch (error) {
-        console.error("createOrder error:", error);
-        return res.status(500).json({ 
-            success: false, 
-            message: "Server error", 
-            error: error.message 
-        });
+    if (!cart) {
+      return res.status(404).json({
+        success: false,
+        message: "Cart not found for this user."
+      });
     }
+
+    // Check if cart has products
+    if (!cart.products || cart.products.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Cart is empty. Add products to create order."
+      });
+    }
+
+    // Get user with specific address
+   const user = await User.findOne(
+  {
+    _id: userId,
+    "addresses._id": addressId
+  },
+  {
+    name: 1,
+    email: 1,
+    location: 1,
+    addresses: {
+      $elemMatch: { _id: addressId }
+    }
+  }
+);
+
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User or address not found."
+      });
+    }
+
+   const selectedAddress = user.addresses[0];
+if (!selectedAddress || !user.location || !user.location.coordinates) {
+  return res.status(400).json({
+    success: false,
+    message: "User location or selected address not found."
+  });
+}
+
+    // Get restaurantId from cart
+    const restaurantId = cart.restaurantId;
+    if (!restaurantId) {
+      return res.status(400).json({
+        success: false,
+        message: "Restaurant not found in cart."
+      });
+    }
+
+    // Get restaurant details
+    const restaurant = await Restaurant.findById(restaurantId, "locationName restaurantName location");
+    if (!restaurant) {
+      return res.status(404).json({
+        success: false,
+        message: "Restaurant not found."
+      });
+    }
+
+    // Calculate distance using user's location coordinates
+    const [userLon, userLat] = user.location.coordinates;
+    const [restLon, restLat] = restaurant.location.coordinates;
+    const distanceKm = parseFloat(calculateDistanceKm(userLat, userLon, restLat, restLon).toFixed(3));
+
+    // Process products from cart
+    const cleanProducts = [];
+    let subTotal = 0;
+    let totalItems = 0;
+
+    for (const prod of cart.products) {
+      const restaurantProduct = prod.restaurantProductId;
+      const recommendedItem = restaurantProduct?.recommended?.id(prod.recommendedId);
+
+      if (!recommendedItem) continue;
+
+      let unitPrice = recommendedItem.price || 0;
+      const addOnClean = {};
+
+      // Handle addons and variations
+      if (recommendedItem.addons && prod.addOn) {
+        // Half variation
+        if (recommendedItem.addons.variation?.type.includes("Half") && prod.addOn.variation === "Half") {
+          addOnClean.variation = "Half";
+          unitPrice = recommendedItem.calculatedPrice?.half ||
+            Math.round(unitPrice * (recommendedItem.vendorHalfPercentage / 100));
+        }
+
+        // Plates
+        if (recommendedItem.addons.plates && prod.addOn.plateitems > 0) {
+          addOnClean.plateitems = prod.addOn.plateitems;
+          const plateCost = prod.addOn.plateitems * (recommendedItem.vendor_Platecost || 0);
+          unitPrice += plateCost;
+        }
+      }
+
+      const productTotal = unitPrice * prod.quantity;
+      subTotal += productTotal;
+      totalItems += prod.quantity;
+
+      cleanProducts.push({
+        restaurantProductId: prod.restaurantProductId._id,
+        recommendedId: prod.recommendedId,
+        quantity: prod.quantity,
+        name: recommendedItem.name,
+        basePrice: unitPrice,
+        image: recommendedItem.image || "",
+        ...(Object.keys(addOnClean).length > 0 ? { addOn: addOnClean } : {})
+      });
+    }
+
+    // Calculate delivery charge
+    let deliveryCharge = 0; // Delivery is free for now
+
+
+    // Apply coupon from cart
+    const couponDiscount = cart.couponDiscount || 0;
+    const appliedCoupon = cart.appliedCoupon || null;
+    const totalPayable = subTotal + deliveryCharge - couponDiscount;
+
+    // Auto-set payment status based on payment method
+    const paymentStatus = paymentMethod === "COD" ? "Pending" : "Paid";
+
+    // Create order data
+    const orderData = {
+      userId,
+      cartId: cart._id, // Use cart's _id
+      restaurantId,
+      restaurantLocation: restaurant.locationName || "",
+      deliveryAddress: selectedAddress, // Full address object
+      paymentMethod,
+      paymentStatus,
+      orderStatus: "Pending",
+      totalItems,
+      subTotal,
+      deliveryCharge,
+      couponDiscount,
+      appliedCoupon,
+      totalPayable,
+      products: cleanProducts,
+      distanceKm
+    };
+
+    // Create order
+    const order = await Order.create(orderData);
+    const populatedOrder = await Order.findById(order._id)
+      .populate("restaurantId", "restaurantName locationName")
+      .populate("userId", "name email");
+
+    // Optional: Clear cart after successful order creation
+    await Cart.findOneAndUpdate(
+        { userId }, 
+        { 
+            products: [], 
+            subTotal: 0, 
+            deliveryCharge: 0, 
+            couponDiscount: 0, 
+            finalAmount: 0, 
+            totalItems: 0,
+            appliedCoupon: null 
+        }
+    );
+
+
+    // ✅ Add Notification to User
+    const notification = {
+      type: "Order",
+      title: "Order Placed",
+      message: `Your order has been placed successfully. Order ID: ${order._id}`,
+      timestamp: new Date(),
+      status: "unread"
+    };
+
+    user.notifications = user.notifications || [];
+    user.notifications.push(notification);
+    await user.save();
+
+    return res.status(201).json({
+      success: true,
+      message: paymentStatus === "Paid" ? "Payment successful and order created" : "Order created successfully",
+      data: populatedOrder
+    });
+
+  } catch (error) {
+    console.error("createOrder error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error",
+      error: error.message
+    });
+  }
 };
 // -------------------------
 // GET ALL ORDERS
@@ -743,44 +758,101 @@ exports.deleteOrder = async (req, res) => {
 // -------------------------
 exports.getOrderById = async (req, res) => {
   try {
-        const { orderId } = req.params;
+    const { orderId } = req.params;
 
-        if (!mongoose.Types.ObjectId.isValid(orderId))
-            return res.status(400).json({ success: false, message: "Valid orderId is required." });
+    if (!mongoose.Types.ObjectId.isValid(orderId))
+      return res.status(400).json({ success: false, message: "Valid orderId is required." });
 
-        let order = await Order.findById(orderId)
-            .populate("restaurantId", "restaurantName locationName")
-            .populate("userId", "fullName mobileNumber"); // optional user info
+    let order = await Order.findById(orderId)
+      .populate("restaurantId", "restaurantName locationName")
+      .populate("userId", "fullName mobileNumber"); // optional user info
 
-        if (!order)
-            return res.status(404).json({ success: false, message: "Order not found." });
+    if (!order)
+      return res.status(404).json({ success: false, message: "Order not found." });
 
-        return res.status(200).json({
-            success: true,
-            message: "Order fetched successfully",
-            data: order
-        });
+    return res.status(200).json({
+      success: true,
+      message: "Order fetched successfully",
+      data: order
+    });
 
-    } catch (error) {
-        console.error("getOrderById error:", error);
-        return res.status(500).json({ success: false, message: "Server error", error: error.message });
-    }
+  } catch (error) {
+    console.error("getOrderById error:", error);
+    return res.status(500).json({ success: false, message: "Server error", error: error.message });
+  }
 };
 
 exports.getOrdersByUserId = async (req, res) => {
-     try {
-        const { userId } = req.params;
-        if (!mongoose.Types.ObjectId.isValid(userId)) return res.status(400).json({ success: false, message: "Valid userId is required." });
-
-        const orders = await Order.find({ userId }).populate("restaurantId", "restaurantName locationName");
-        return res.status(200).json({ success: true, data: orders });
-    } catch (error) {
-        console.error("getOrderByUserId error:", error);
-        return res.status(500).json({ success: false, message: "Server error", error: error.message });
+  try {
+    const { userId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Valid userId is required." });
     }
+
+    // Build filter object dynamically
+    const filter = { userId };
+
+    // If orderStatus is passed in query, add that
+    if (req.query.orderStatus) {
+      filter.orderStatus = req.query.orderStatus;
+    }
+
+    // If “today” filter is requested (say via `today=true`), add date filter
+    if (req.query.today === "true") {
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const endOfDay = new Date();
+      endOfDay.setHours(23, 59, 59, 999);
+      filter.createdAt = { $gte: startOfDay, $lte: endOfDay };
+    }
+
+    const orders = await Order.find(filter)
+      .populate("restaurantId", "restaurantName locationName");
+
+    return res.status(200).json({ success: true, data: orders });
+  } catch (error) {
+    console.error("getOrdersByUserId error:", error);
+    return res
+      .status(500)
+      .json({ success: false, message: "Server error", error: error.message });
+  }
 };
 
 
+
+
+exports.getPreviousOrdersByUserId = async (req, res) => {
+  try {
+    const { userId } = req.params;
+
+    // Validate userId
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Valid userId is required." });
+    }
+
+    // Find orders for that user with status "Completed"
+    const orders = await Order.find({
+      userId,
+      orderStatus: "Completed"
+    }).populate("restaurantId", "restaurantName locationName");
+
+    return res.status(200).json({
+      success: true,
+      data: orders
+    });
+  } catch (error) {
+    console.error("getCompletedOrdersByUserId error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error",
+      error: error.message
+    });
+  }
+};
 
 
 
@@ -844,9 +916,9 @@ exports.getAcceptedOrdersByUserId = async (req, res) => {
         riderDetails:
           order.deliveryStatus === "Picked"
             ? {
-                name: order.deliveryBoyId?.fullName || "Delivery Boy",
-                contact: order.deliveryBoyId?.mobileNumber || "N/A"
-              }
+              name: order.deliveryBoyId?.fullName || "Delivery Boy",
+              contact: order.deliveryBoyId?.mobileNumber || "N/A"
+            }
             : null
       };
     });
@@ -872,77 +944,77 @@ exports.getAcceptedOrdersByUserId = async (req, res) => {
 // -------------------------
 exports.updateOrderByUserId = async (req, res) => {
   try {
-        const { userId } = req.body;
-        const { orderId } = req.params;
-        const updateFields = req.body.update || {}; // fields to update
+    const { userId } = req.body;
+    const { orderId } = req.params;
+    const updateFields = req.body.update || {}; // fields to update
 
-        if (!mongoose.Types.ObjectId.isValid(userId))
-            return res.status(400).json({ success: false, message: "Valid userId is required." });
+    if (!mongoose.Types.ObjectId.isValid(userId))
+      return res.status(400).json({ success: false, message: "Valid userId is required." });
 
-        if (!mongoose.Types.ObjectId.isValid(orderId))
-            return res.status(400).json({ success: false, message: "Valid orderId is required." });
+    if (!mongoose.Types.ObjectId.isValid(orderId))
+      return res.status(400).json({ success: false, message: "Valid orderId is required." });
 
-        let order = await Order.findById(orderId);
-        if (!order) return res.status(404).json({ success: false, message: "Order not found." });
+    let order = await Order.findById(orderId);
+    if (!order) return res.status(404).json({ success: false, message: "Order not found." });
 
-        if (order.userId.toString() !== userId)
-            return res.status(403).json({ success: false, message: "You are not authorized to update this order." });
+    if (order.userId.toString() !== userId)
+      return res.status(403).json({ success: false, message: "You are not authorized to update this order." });
 
-        // Allowed fields to update (optional: add more fields if needed)
-        const allowedFields = ["paymentStatus", "orderStatus", "paymentMethod"];
-        for (const key of allowedFields) {
-            if (updateFields[key] !== undefined) {
-                order[key] = updateFields[key];
-            }
-        }
-
-        await order.save();
-
-        order = await Order.findById(order._id)
-            .populate("restaurantId", "restaurantName locationName");
-
-        return res.status(200).json({
-            success: true,
-            message: "Order updated successfully",
-            data: order
-        });
-
-    } catch (error) {
-        console.error("updateOrderByUserId error:", error);
-        return res.status(500).json({ success: false, message: "Server error", error: error.message });
+    // Allowed fields to update (optional: add more fields if needed)
+    const allowedFields = ["paymentStatus", "orderStatus", "paymentMethod"];
+    for (const key of allowedFields) {
+      if (updateFields[key] !== undefined) {
+        order[key] = updateFields[key];
+      }
     }
+
+    await order.save();
+
+    order = await Order.findById(order._id)
+      .populate("restaurantId", "restaurantName locationName");
+
+    return res.status(200).json({
+      success: true,
+      message: "Order updated successfully",
+      data: order
+    });
+
+  } catch (error) {
+    console.error("updateOrderByUserId error:", error);
+    return res.status(500).json({ success: false, message: "Server error", error: error.message });
+  }
 };
 // -------------------------
 // DELETE ORDER BY USER ID
 // -------------------------
 exports.deleteOrderByUserId = async (req, res) => {
   try {
-        const { userId } = req.body;
-        const { orderId } = req.params;
+    const { userId } = req.body;
+    const { orderId } = req.params;
 
-        if (!mongoose.Types.ObjectId.isValid(userId))
-            return res.status(400).json({ success: false, message: "Valid userId is required." });
+    if (!mongoose.Types.ObjectId.isValid(userId))
+      return res.status(400).json({ success: false, message: "Valid userId is required." });
 
-        if (!mongoose.Types.ObjectId.isValid(orderId))
-            return res.status(400).json({ success: false, message: "Valid orderId is required." });
+    if (!mongoose.Types.ObjectId.isValid(orderId))
+      return res.status(400).json({ success: false, message: "Valid orderId is required." });
 
-        const order = await Order.findById(orderId);
-        if (!order) return res.status(404).json({ success: false, message: "Order not found." });
+    const order = await Order.findById(orderId);
+    if (!order) return res.status(404).json({ success: false, message: "Order not found." });
 
-        if (order.userId.toString() !== userId)
-            return res.status(403).json({ success: false, message: "You are not authorized to delete this order." });
+    if (order.userId.toString() !== userId)
+      return res.status(403).json({ success: false, message: "You are not authorized to delete this order." });
 
-        await order.deleteOne();
+    await order.deleteOne();
 
-        return res.status(200).json({
-            success: true,
-            message: "Order deleted successfully"
-        });
+    return res.status(200).json({
+      success: true,
+      message: "Order deleted successfully"
+    });
 
-    } catch (error) {
-        console.error("deleteOrderByUserId error:", error);
-        return res.status(500).json({ success: false, message: "Server error", error: error.message });
-    }
+  } catch (error) {
+    console.error("deleteOrderByUserId error:", error);
+    return res.status(500).json({ success: false, message: "Server error", error: error.message });
+  }
 };
 // Vendor accept order
 const haversineDistance = (coords1, coords2) => {

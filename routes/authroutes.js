@@ -26,7 +26,10 @@ const {
   getAllBanners,
   getBannerById,
   updateBanner,
-  deleteBanner
+  deleteBanner,
+  getNotificationsForUser,
+  sendMessage,
+  getChatHistory
   
 } = require('../controllers/userController');
 const upload = require('../utils/multer');
@@ -43,18 +46,19 @@ router.post('/forgot-password/verify-otp', verifyForgotOtp);
 router.post('/forgot-password/reset/:userId', resetForgotPassword); // Example
 // 👤 User Profile
 // Route to get user profile by userId
-router.get('/users/:userId/profile', getProfile);
+router.get('/usersprofile/:userId', getProfile);
 
-router.put('/users/:userId/profile-image', upload.single('image'), uploadProfileImage);
+router.put('/uploadprofile-image/:userId', upload.single('image'), uploadProfileImage);
 
 // Delete profile image by userId
 router.delete('/users/:userId/profile-image', deleteProfileImage);
+router.get('/getnotification/:userId', getNotificationsForUser);
 
 
 // ➕ Add address
 router.post("/addaddress/:userId", addAddress);
 // Get all addresses for a user
-router.get('/user/:userId/addresses', getAllAddresses);
+router.get('/getaddresses/:userId', getAllAddresses);
 
 // Get a single address by addressId for a user
 router.get('/users/:userId/addresses/:addressId', getAddressById);
@@ -99,6 +103,10 @@ router.put('/banners/:id', upload.single('image'), updateBanner);
 // Delete banner
 router.delete('/banners/:id', deleteBanner);
 
+
+router.post("/sendchat/:deliveryBoyId/:userId", sendMessage);
+
+router.get("/getchat/:deliveryBoyId/:userId", getChatHistory);
 
 
 

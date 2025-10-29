@@ -45,11 +45,13 @@ exports.generateCouponToken = () => {
 
 exports.couponAuthMiddleware = (req, res, next) => {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+  if (!authHeader) {
     return res.status(403).json({ success: false, message: "No coupon token provided." });
   }
 
-  const token = authHeader.split(" ")[1];
+  // Accept both "Bearer <token>" and plain "<token>"
+  const token = authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : authHeader;
+
   try {
     req.coupon = jwt.verify(token, COUPON_SECRET);
     next();

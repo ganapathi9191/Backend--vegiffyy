@@ -7,6 +7,10 @@ const jwt = require('jsonwebtoken');
 const { generateReferralCode } = require('../utils/refeeral');
 const { generateTempToken, verifyTempToken } = require('../utils/jws');
 const cloudinary = require('../config/cloudinary');
+const {DeliveryBoy} = require('../models/deliveryBoyModel');
+const Chat = require('../models/Chat');
+
+
 
 let latestToken = null;
 let tempForgotToken = null;
@@ -73,12 +77,14 @@ const register = async (req, res) => {
 const verifyOtp = async (req, res) => {
   try {
     const { otp, token } = req.body;
-    if (!otp || !token) return res.status(400).json({ message: 'OTP and token are required' });
+    if (!otp || !token)
+      return res.status(400).json({ message: "OTP and token are required" });
 
     const decoded = verifyTempToken(token);
-    if (otp !== decoded.otp) return res.status(400).json({ message: 'Invalid OTP' });
+    if (otp !== decoded.otp)
+      return res.status(400).json({ message: "Invalid OTP" });
 
-
+    // ✅ Create user
     const user = await User.create({
       _id: new mongoose.Types.ObjectId(),
       firstName: decoded.firstName,
@@ -87,15 +93,27 @@ const verifyOtp = async (req, res) => {
       phoneNumber: decoded.phoneNumber,
       referralCode: decoded.referralCode,
       referredBy: decoded.referredBy,
-      isVerified: true
+      isVerified: true,
     });
 
+    // ✅ Generate a new JWT for next steps (set password, etc.)
+    const accessToken = jwt.sign(
+      { userId: user._id, phoneNumber: user.phoneNumber },
+      process.env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+
+    // ✅ Response
     res.status(200).json({
-      message: 'OTP verified ✅',
-      userId: user._id, referralCode: user.referralCode // return immediately too
+      message: "OTP verified ✅",
+      userId: user._id,
+      referralCode: user.referralCode,
+      token: accessToken, // added token here
     });
   } catch (err) {
-    res.status(400).json({ message: 'OTP verification failed ❌', error: err.message });
+    res
+      .status(400)
+      .json({ message: "OTP verification failed ❌", error: err.message });
   }
 };
 
@@ -297,7 +315,8 @@ const getProfile = async (req, res) => {
         email: user.email,
         phoneNumber: user.phoneNumber,
         referralCode: user.referralCode,
-        coins: user.coins || 0
+        coins: user.coins || 0,
+        profileImg: user.profileImg
       }
     });
   } catch (err) {
@@ -308,6 +327,7 @@ const getProfile = async (req, res) => {
 const uploadProfileImage = async (req, res) => {
   try {
     const { userId } = req.params;
+
     if (!req.file) {
       return res.status(400).json({ message: 'Image file is required' });
     }
@@ -320,25 +340,35 @@ const uploadProfileImage = async (req, res) => {
       crop: 'fill'
     });
 
+    if (!result || !result.secure_url) {
+      return res.status(500).json({ message: "Cloudinary upload failed" });
+    }
 
-    // Update user image field with Cloudinary public_id
+    const profileImgUrl = result.secure_url;
+
+    // Update user with profileImg
     const user = await User.findByIdAndUpdate(
       userId,
-      { image: result.public_id },
+      { profileImg: profileImgUrl },
       { new: true }
     );
 
-    if (!user) return res.status(404).json({ message: 'User not found' });
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
 
     res.status(200).json({
       message: 'Profile image uploaded successfully ✅',
-      imageUrl: cloudinary.url(result.public_id, { width: 200, height: 200, crop: 'fill' }),
+      profileImg: profileImgUrl,
       user
     });
   } catch (error) {
+    console.error("Upload profile image error:", error);
     res.status(500).json({ message: 'Upload failed', error: error.message });
   }
 };
+
+
 
 const deleteProfileImage = async (req, res) => {
   try {
@@ -389,17 +419,17 @@ const addAddress = async (req, res) => {
     };
 
     // If the user already has an address array, push the new address; otherwise, create a new array
-    if (!Array.isArray(user.address)) {
-      user.address = [];
+    if (!Array.isArray(user.addresses)) {
+      user.addresses = [];
     }
-    user.address.push(newAddress);
+    user.addresses.push(newAddress);
 
     // Save the updated user document
     await user.save();
 
     res.status(200).json({
       message: 'Address added successfully ✅',
-      address: newAddress // Return the newly added address
+      addresses: newAddress // Return the newly added address
     });
 
   } catch (err) {
@@ -418,7 +448,7 @@ const getAllAddresses = async (req, res) => {
     res.status(200).json({
       success: true,
       message: "All addresses fetched ✅",
-      addresses: user.address || []
+      addresses: user.addresses || []
     });
   } catch (err) {
     res.status(500).json({ success: false, message: "Failed to fetch addresses ❌", error: err.message });
@@ -456,7 +486,7 @@ const updateAddressById = async (req, res) => {
     if (!user) return res.status(404).json({ message: 'User not found ❌' });
 
     // Find the address by its ID
-    const address = user.address.id(addressId);
+    const address = user.addresses.id(addressId);
     if (!address) return res.status(404).json({ message: 'Address not found ❌' });
 
     // Update only the fields present in the request body
@@ -488,16 +518,26 @@ const deleteAddressById = async (req, res) => {
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found ❌' });
 
-    const address = user.address.id(addressId);
-    if (!address) return res.status(404).json({ success: false, message: 'Address not found ❌' });
+    // Check if user has addresses
+    if (!user.addresses || user.addresses.length === 0) {
+      return res.status(404).json({ success: false, message: 'No addresses found ❌' });
+    }
 
-    address.remove();
+    // Find index of the address
+    const addressIndex = user.addresses.findIndex(addr => addr._id.toString() === addressId);
+    if (addressIndex === -1) {
+      return res.status(404).json({ success: false, message: 'Address not found ❌' });
+    }
+
+    // Remove the address
+    user.addresses.splice(addressIndex, 1);
     await user.save();
 
     res.status(200).json({
       success: true,
       message: "Address deleted successfully ✅"
     });
+
   } catch (err) {
     res.status(500).json({ success: false, message: "Failed to delete address ❌", error: err.message });
   }
@@ -696,6 +736,179 @@ const deleteBanner = async (req, res) => {
     return res.status(500).json({ message: 'Delete failed ❌', error: err.message });
   }
 };
+
+
+
+ const getNotificationsForUser = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    // Validate userId
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res
+        .status(400)
+        .json({ success: false, message: "Valid userId is required." });
+    }
+
+    // Find user and get notifications
+    const user = await User.findById(userId, "notifications");
+    if (!user) {
+      return res
+        .status(404)
+        .json({ success: false, message: "User not found." });
+    }
+
+    // Return notifications
+    return res.status(200).json({
+      success: true,
+      notifications: user.notifications || []
+    });
+  } catch (error) {
+    console.error("getNotificationsForUser error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error",
+      error: error.message
+    });
+  }
+};
+
+
+
+ const sendMessage = async (req, res) => {
+  try {
+    const { userId, deliveryBoyId } = req.params;
+    const { message, senderType } = req.body;
+
+    if (!message || message.trim().length === 0) {
+      return res.status(400).json({ success: false, message: "Message must be provided." });
+    }
+    if (senderType !== "deliveryBoy" && senderType !== "user") {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid senderType. Must be 'deliveryBoy' or 'user'."
+      });
+    }
+    if (
+      !mongoose.Types.ObjectId.isValid(userId) ||
+      !mongoose.Types.ObjectId.isValid(deliveryBoyId)
+    ) {
+      return res.status(400).json({ success: false, message: "Invalid userId or deliveryBoyId." });
+    }
+
+    const dboyExists = await DeliveryBoy.exists({ _id: deliveryBoyId });
+    const userExists = await User.exists({ _id: userId });
+    if (!dboyExists || !userExists) {
+      return res.status(404).json({ success: false, message: "DeliveryBoy or User not found." });
+    }
+
+    const newChat = new Chat({
+      deliveryBoyId,
+      userId,
+      senderType,
+      message: message.trim(),
+      timestamp: new Date(),
+    });
+
+    const savedMessage = await newChat.save();
+
+    // Emit via Socket.io if set up
+    const roomId = `${deliveryBoyId}_${userId}`;
+    const io = req.app.get("io");
+    if (io) {
+      io.to(roomId).emit("receiveMessage", savedMessage);
+      console.log(`📤 Message emitted to room: ${roomId}`);
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: savedMessage,
+    });
+  } catch (error) {
+    console.error("❌ Error sending message:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Error sending message",
+      error: error.message,
+    });
+  }
+};
+
+const getChatHistory = async (req, res) => {
+  try {
+    const { userId, deliveryBoyId } = req.params;
+
+    if (
+      !mongoose.Types.ObjectId.isValid(userId) ||
+      !mongoose.Types.ObjectId.isValid(deliveryBoyId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid userId and deliveryBoyId required."
+      });
+    }
+
+    const dboyExists = await DeliveryBoy.exists({ _id: deliveryBoyId });
+    const userExists = await User.exists({ _id: userId });
+    if (!dboyExists || !userExists) {
+      return res.status(404).json({
+        success: false,
+        message: "DeliveryBoy or User not found."
+      });
+    }
+
+    const messages = await Chat.find({
+      deliveryBoyId,
+      userId,
+    }).sort({ timestamp: 1 });
+
+    if (messages.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "No chat history found.",
+      });
+    }
+
+    const dboy = await DeliveryBoy.findById(deliveryBoyId, { name: 1 }).lean();
+    const user = await User.findById(userId, { name: 1 }).lean();
+
+    const formatted = messages.map((msg) => {
+      const senderName = msg.senderType === "deliveryBoy" ? dboy?.name : user?.name;
+      const receiverName = msg.senderType === "deliveryBoy" ? user?.name : dboy?.name;
+      return {
+        _id: msg._id,
+        deliveryBoyId: msg.deliveryBoyId,
+        userId: msg.userId,
+        senderType: msg.senderType,
+        message: msg.message,
+        timestamp: msg.timestamp.toISOString(),
+        read: msg.read,
+        senderName,
+        receiverName,
+      };
+    });
+
+    // Emit chat history to socket
+    const roomId = `${deliveryBoyId}_${userId}`;
+    const io = req.app.get("io");
+    if (io) {
+      io.to(roomId).emit("chatHistory", formatted);
+      console.log(`📤 Chat history emitted to room: ${roomId}`);
+    }
+
+    return res.status(200).json({
+      success: true,
+      messages: formatted,
+    });
+  } catch (error) {
+    console.error("❌ Error fetching chat:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Error fetching chat history",
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   register,
   verifyOtp,
@@ -721,5 +934,8 @@ module.exports = {
   getAllBanners,
   getBannerById,
   updateBanner,
-  deleteBanner
+  deleteBanner,
+  getNotificationsForUser,
+  sendMessage,
+  getChatHistory
 };

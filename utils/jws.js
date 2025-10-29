@@ -6,7 +6,7 @@ dotenv.config();
 
 const JWT_SECRET = process.env.JWT_SECRET || 'your_fallback_secret_key';
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '30d';
-const TEMP_TOKEN_EXPIRES_IN = '1m'; // For temporary tokens
+const TEMP_TOKEN_EXPIRES_IN = '5m'; // For temporary tokens
 
 if (!JWT_SECRET) {
   throw new Error('JWT_SECRET is not defined in environment variables');
